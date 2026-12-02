@@ -1,44 +1,37 @@
-/**
- * Guards row activation against inverted pointer event order.
- *
- * The macOS desktop shell's WKWebView can deliver `pointerup`/`mouseup` for a
- * press before its `pointerdown`/`mousedown` (WebKit bug 219670: async text
- * input context reorders mouse events). The browser then never synthesizes a
- * `click`, so a single sidebar click looks ignored. The guard flags an
- * "orphan" pointerup — one that arrives while no pointerdown is outstanding —
- * so the row can activate through a short fallback instead of relying on
- * `click` alone.
- */
+/** WebKit can dispatch a mouse release just before the matching press (bug 219670). */
 export class InvertedClickGuard {
-  private expectingUp = false;
-  private activated = false;
+  private pressedPointer: number | undefined;
+  private release: { pointerId: number; target: EventTarget; at: number } | undefined;
+  private recovered = false;
 
-  /** A pointerdown arrived: the matching pointerup should now be expected. */
-  down(): void {
-    this.expectingUp = true;
-    this.activated = false;
-  }
-
-  /**
-   * A pointerup arrived. Returns true when it is orphaned (no pointerdown
-   * preceded it), i.e. the press came through in inverted order and no
-   * `click` will follow.
-   */
-  orphanUp(): boolean {
-    if (this.expectingUp) {
-      this.expectingUp = false;
-      return false;
+  down(pointerId: number, target: EventTarget, now = performance.now()): boolean {
+    const release = this.release;
+    this.reset();
+    // Match the arrival times on this row; native timestamps can also be out of order.
+    if (release?.pointerId === pointerId && release.target === target && now - release.at <= 32) {
+      this.recovered = true;
+      return true;
     }
-    return true;
+    this.pressedPointer = pointerId;
+    return false;
   }
 
-  /** The row's real `click` fired: the fallback must stay inactive. */
-  clicked(): void {
-    this.activated = true;
+  up(pointerId: number, target: EventTarget, now = performance.now()): void {
+    const matched = this.pressedPointer === pointerId;
+    this.reset();
+    if (!matched) this.release = { pointerId, target, at: now };
   }
 
-  /** Whether the pending fallback may still activate the row. */
-  needsFallback(): boolean {
-    return !this.activated;
+  /** A late native mouse click should not open or toggle the row twice. */
+  click(detail: number): boolean {
+    const activate = detail === 0 || !this.recovered;
+    this.reset();
+    return activate;
+  }
+
+  reset(): void {
+    this.pressedPointer = undefined;
+    this.release = undefined;
+    this.recovered = false;
   }
 }

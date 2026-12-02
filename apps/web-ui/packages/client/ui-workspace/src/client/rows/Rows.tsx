@@ -10,7 +10,7 @@
  * context; this package's own actions are entries like any plugin's. The
  * session and workspace hover cards are suppressed while a menu is open.
  */
-import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { resolveRemotePeerColor } from "@codexhost/shared-contracts";
 import type { PropsRenderSlots } from "@deepseek-ai/dsh-client-ui-slots";
@@ -609,6 +609,19 @@ export function SearchResultItem({
   );
 }
 
+function isRowMousePress(event: PointerEvent<HTMLDivElement>): boolean {
+  const target = event.target;
+  return (
+    event.isPrimary &&
+    event.pointerType === "mouse" &&
+    event.button === 0 &&
+    !event.ctrlKey &&
+    target instanceof Element &&
+    event.currentTarget.contains(target) &&
+    !target.closest(`button, a, input, select, textarea, [role="button"], .${css.rowActions}`)
+  );
+}
+
 /**
  * One top-level session row: persistent Harness identity, idle-only ambient
  * decoration, title, and a trailing time/status cell. Activity and completion
@@ -705,8 +718,6 @@ export function SessionNodeItem({
   // See inverted-click.ts: recovers first presses whose events arrive in
   // inverted order in the macOS desktop shell.
   const clickGuard = useRef(new InvertedClickGuard());
-  const fallbackTimer = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(fallbackTimer.current), []);
   const activateRow = () => {
     if (dragged.current) return;
     if (selected && !row.archived && node.tree?.descendantCount) {
@@ -772,32 +783,26 @@ export function SessionNodeItem({
         }
       }}
       aria-description={row.archived ? t("toast.archivedNotOpenable") : undefined}
-      onPointerDown={() => {
+      onPointerDown={(event) => {
         dragged.current = false;
-        clickGuard.current.down();
+        if (!isRowMousePress(event)) clickGuard.current.reset();
+        else if (clickGuard.current.down(event.pointerId, event.target)) activateRow();
       }}
-      onPointerUp={() => {
-        // The macOS desktop shell can deliver pointerup before pointerdown
-        // (WebKit bug 219670), which suppresses the synthetic click and makes
-        // a single press look ignored. An orphaned pointerup schedules a short
-        // fallback so the row still activates; a real click cancels it.
-        if (!clickGuard.current.orphanUp()) return;
-        window.clearTimeout(fallbackTimer.current);
-        fallbackTimer.current = window.setTimeout(() => {
-          if (!clickGuard.current.needsFallback()) return;
-          activateRow();
-        }, 32);
+      onPointerUp={(event) => {
+        if (isRowMousePress(event)) clickGuard.current.up(event.pointerId, event.target);
+        else clickGuard.current.reset();
       }}
-      onClick={() => {
-        clickGuard.current.clicked();
-        window.clearTimeout(fallbackTimer.current);
-        activateRow();
+      onPointerLeave={() => clickGuard.current.reset()}
+      onPointerCancel={() => clickGuard.current.reset()}
+      onClick={(event) => {
+        if (clickGuard.current.click(event.detail)) activateRow();
       }}
       draggable={draggable}
       onDragStart={
         !draggable
           ? undefined
           : (e) => {
+              clickGuard.current.reset();
               dragged.current = true;
               e.dataTransfer.effectAllowed =
                 reference === undefined ? "move" : reorderable ? "copyMove" : "copy";
